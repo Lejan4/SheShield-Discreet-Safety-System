@@ -1,21 +1,9 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+## About the Application
 
-# Run and deploy your AI Studio app
+This Android application is a personal safety system designed to help users react quickly in potentially dangerous situations. The app uses a Bluetooth device, such as the **AB Shutter 3** remote, as a discreet trigger for an emergency response. When the application detects the configured Bluetooth device nearby, it automatically starts a 10-second countdown and asks the user to enter the correct PIN.
 
-This contains everything you need to run your app locally.
+If the user enters the correct PIN within the countdown period, the emergency action is cancelled. If the PIN is not entered on time, the application automatically sends an SMS message to the emergency contact defined in the user profile. The message contains a warning that the user may be in danger, together with the user’s current GPS location when available. After sending the SMS, the application also starts a phone call to the same emergency contact.
 
-View your app in AI Studio: https://ai.studio/apps/dc1a56c4-1d9b-4a09-9f71-d1d5991bde16
+The application includes profile personalization, meaning that each user can configure their own PIN, emergency phone number, Bluetooth device name, and emergency message. This makes the system adaptable to different users and different safety needs. The app is intended for people who may be exposed to risk, such as victims of domestic violence, people being followed or threatened, students, elderly users, or anyone who needs a fast and discreet way to call for help.
 
-## Run Locally
-
-**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
-
-
-1. Open Android Studio
-2. Select **Open** and choose the directory containing this project
-3. Allow Android Studio to fix any incompatibilities as it imports the project.
-4. Create a file named `.env` in the project directory and set `GEMINI_API_KEY` in that file to your Gemini API key (see `.env.example` for an example)
-5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
-6. Run the app on an emulator or physical device
+The main purpose of the application is to reduce the number of steps needed to request help. Instead of unlocking the phone, opening contacts, typing a message, or explaining the location, the user can rely on an automatic emergency flow triggered by Bluetooth detection. The system is not a replacement for police, emergency medical services, or official protection institutions, but it can serve as an additional safety tool for personal protection and faster emergency communication.
