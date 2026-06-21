@@ -1,0 +1,10 @@
+package com.example
+
+enum class SosState {
+    IDLE,
+    TARGET_DETECTED,
+    PENDING_PIN_10_SECONDS,
+    CANCELLED_BY_REAL_PIN,
+    TRIGGERED_BY_DURESS_PIN,
+    TRIGGERED_BY_TIMEOUT
+}

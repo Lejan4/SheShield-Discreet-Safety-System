@@ -1,0 +1,6 @@
+{
+  "name": "Device Settings",
+  "description": "Safe diagnostics and device connection utility settings manager.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
