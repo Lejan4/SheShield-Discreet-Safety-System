@@ -58,8 +58,7 @@ This makes the solution:
 
 ## Recognition
 
-SheShield received a **Special Recognition Award at the SheSafe Hackathon in Belgrade** for its innovative approach to discreet, affordable, and technology-supported personal safety. :contentReference[oaicite:0]{index=0}
-
+SheShield received a **Special Recognition Award at the SheSafe Hackathon in Belgrade** for its innovative approach to discreet, affordable, and technology-supported personal safety. 
 ## Project Status
 
 This project was developed as a hackathon prototype and demonstration of how low-cost Bluetooth hardware and Android technology can be combined to create an accessible personal safety solution.
