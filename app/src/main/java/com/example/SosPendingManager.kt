@@ -5,245 +5,132 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.telephony.SmsManager
-import android.util.Log
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import com.example.core.Rules
 
 object SosPendingManager {
-    private const val TAG = "DeviceMonitorService"
-
-    private val _state = MutableStateFlow(SosState.IDLE)
-    val state = _state.asStateFlow()
-
-    private val _secondsLeft = MutableStateFlow(10)
-    val secondsLeft = _secondsLeft.asStateFlow()
-
-    private var countdownJob: Job? = null
-    private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
-
-    private var lastTriggerTime: Long = 0
-    private const val COOLDOWN_MS = 60_000L // 60 seconds cooldown
-
-    private var activeContext: Context? = null
-
-    fun setActiveContext(context: Context?) {
-        activeContext = context
+    private val _state=MutableStateFlow(SosState.IDLE)
+    val state=_state.asStateFlow()
+    private val _secondsLeft=MutableStateFlow(10)
+    val secondsLeft=_secondsLeft.asStateFlow()
+    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    private var countdown:Job?=null
+    @Volatile private var creating=false
+    fun setActiveContext(context:Context?) {}
+    fun restore(context:Context) {
+        val d=DeviceSettingsPrefs(context).data()
+        val deadline=d.optLong("pendingUntil")
+        if(deadline>0 && _state.value==SosState.IDLE)runCountdown(context,deadline)
     }
-
-    private fun showFullScreenIntentNotification(context: Context) {
-        try {
-            val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            
-            // Ensure high importance channel exists
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val channel = NotificationChannel(
-                    "sos_urgent_channel",
-                    "Hitni SOS Alarmi",
-                    NotificationManager.IMPORTANCE_HIGH
-                ).apply {
-                    description = "Kanal za hitno otkazivanje alarme"
-                    enableVibration(true)
-                }
-                notificationManager.createNotificationChannel(channel)
-            }
-
-            val fullScreenIntent = Intent(context, PinCountdownActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            }
-            val pendingIntentFlags = PendingIntent.FLAG_UPDATE_CURRENT or 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
-                
-            val fullScreenPendingIntent = PendingIntent.getActivity(
-                context,
-                1201,
-                fullScreenIntent,
-                pendingIntentFlags
-            )
-
-            val notification = NotificationCompat.Builder(context, "sos_urgent_channel")
-                .setSmallIcon(android.R.drawable.ic_dialog_alert)
-                .setContentTitle("SOS ALARM DETEKTOVAN!")
-                .setContentText("AB Shutter 3 je u dometu! Odbrojavanje pokrenuto.")
-                .setPriority(NotificationCompat.PRIORITY_MAX)
-                .setCategory(NotificationCompat.CATEGORY_ALARM)
-                .setFullScreenIntent(fullScreenPendingIntent, true)
-                .setAutoCancel(true)
-                .build()
-
-            notificationManager.notify(73921, notification)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error displaying full screen notification: ${e.message}")
-        }
-    }
-
-    private fun dismissFullScreenNotification(context: Context) {
-        try {
-            val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            notificationManager.cancel(73921)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error cancelling fullscreen notification: ${e.message}")
-        }
-    }
-
-    fun startPendingSosWindow(context: Context, reason: String) {
-        val currentTime = System.currentTimeMillis()
-        
-        // Cooldown / guard
-        if (_state.value != SosState.IDLE) {
-            Log.d(TAG, "Detections ignored: SOS state is already active (${_state.value})")
+    fun remainingSeconds(context:Context):Int = Rules.activationRemainingSeconds(DeviceSettingsPrefs(context).data().optLong("lastActivation"),System.currentTimeMillis())
+    @Synchronized fun startPendingSosWindow(context:Context,reason:String,community:Boolean=false) {
+        val prefs=DeviceSettingsPrefs(context)
+        if(!prefs.isProfileCreated || _state.value!=SosState.IDLE || creating)return
+        if(!community && prefs.contacts().isEmpty()) {
+            AppStatus.message.value="Dodajte kontakt u privatnim postavkama"
+            if(AppStatus.foreground)android.widget.Toast.makeText(context,"Prvo dodajte kontakt u postavkama",android.widget.Toast.LENGTH_LONG).show()
             return
         }
-        if (currentTime - lastTriggerTime < COOLDOWN_MS) {
-            Log.d(TAG, "Detections ignored: inside 60-second cooldown after last SOS trigger")
+        val now=System.currentTimeMillis()
+        if(remainingSeconds(context)>0) {
+            AppStatus.message.value="Sljedeća provjera za ${remainingSeconds(context)} s"
+            if(AppStatus.foreground)android.widget.Toast.makeText(context,"Sljedeća aktivacija za ${remainingSeconds(context)} s",android.widget.Toast.LENGTH_SHORT).show()
             return
         }
-
-        // 1. Immediately transition to TARGET_DETECTED
-        _state.value = SosState.TARGET_DETECTED
-        Log.i(TAG, "TARGET_DETECTED_START_PIN_TIMER")
-
-        _secondsLeft.value = 10
-
-        // Launch PinCountdownActivity immediately
-        try {
-            val intent = Intent(context, PinCountdownActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        AppStatus.lastSignal.value="Posljednji znak: $reason (${java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.getDefault()).format(java.util.Date())})"
+        LocationHelper.warm(context.applicationContext)
+        val deadline=now+10_000
+        prefs.update {it.put("pendingUntil",deadline).put("pendingReason",reason.take(100)).put("pendingCommunity",community).put("lastActivation",now).put("pendingAudioToken",java.util.UUID.randomUUID().toString())}
+        DeviceMonitorService.startAudio(context,prefs.data().optString("pendingAudioToken"))
+        runCountdown(context.applicationContext,deadline)
+        showNotification(context)
+    }
+    private fun runCountdown(context:Context,deadline:Long) {
+        _state.value=SosState.PENDING_PIN_10_SECONDS
+        countdown?.cancel();countdown=scope.launch {
+            while(true) {
+                _secondsLeft.value=((deadline-System.currentTimeMillis()+999)/1000).toInt().coerceAtLeast(0)
+                if(_secondsLeft.value<=0)break
+                delay(250)
             }
-            context.startActivity(intent)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error launching PinCountdownActivity from service context: ${e.message}")
+            if(_state.value==SosState.PENDING_PIN_10_SECONDS)complete(context,false)
         }
-
-        // Bypasses Android background activity start rules by popping up a critical Full Screen Heads-Up intent
-        showFullScreenIntentNotification(context)
-
-        // 2. Start the 10-second countdown timer
-        countdownJob?.cancel()
-        countdownJob = scope.launch {
-            _state.value = SosState.PENDING_PIN_10_SECONDS
-            Log.d(TAG, "SOS_COUNTDOWN_STARTED")
-            Log.i(TAG, "PIN_TIMER_STARTED_10S")
-
-            _secondsLeft.value = 10
-            while (_secondsLeft.value > 0) {
-                Log.i(TAG, "PIN_TIMER_TICK secondsLeft=${_secondsLeft.value}")
-                delay(1000)
-                
-                // If user entered valid pin or duress pin, break!
-                if (_state.value != SosState.PENDING_PIN_10_SECONDS) {
-                    break
-                }
-                
-                _secondsLeft.value -= 1
-            }
-
-            // If we reached 0 and state is still pending (no correct pin entered in 10s), trigger emergency!
-            if (_state.value == SosState.PENDING_PIN_10_SECONDS) {
-                _state.value = SosState.TRIGGERED_BY_TIMEOUT
-                Log.d(TAG, "SOS_TRIGGERED_BY_TIMEOUT")
-                Log.i(TAG, "PIN_TIMEOUT_TRIGGER_SOS")
-                triggerEmergency(context)
+    }
+    fun submitPin(context:Context,pin:String):Boolean {
+        if(_state.value!=SosState.PENDING_PIN_10_SECONDS)return false
+        val prefs=DeviceSettingsPrefs(context)
+        return when {
+            prefs.matchesReal(pin) -> {DeviceMonitorService.stopAudio(context);resetToIdle(context);true}
+            prefs.matchesDuress(pin) -> {complete(context,true);true}
+            else -> false
+        }
+    }
+    fun duressFromGate(context:Context) {
+        val p=DeviceSettingsPrefs(context)
+        if(remainingSeconds(context)>0)return
+        p.update {it.put("pendingReason","Potvrda profila").put("pendingCommunity",false).put("lastActivation",System.currentTimeMillis())}
+        DeviceMonitorService.startAudio(context,"duress-${System.currentTimeMillis()}")
+        complete(context,true)
+    }
+    @Synchronized private fun complete(context:Context,duress:Boolean) {
+        if(creating)return
+        creating=true;countdown?.cancel()
+        val prefs=DeviceSettingsPrefs(context);val data=prefs.data()
+        val reason=data.optString("pendingReason","Aktivacija profila")
+        val community=data.optBoolean("pendingCommunity")
+        prefs.update {it.remove("pendingUntil");it.remove("pendingReason");it.remove("pendingCommunity")}
+        _state.value=SosState.IDLE;dismiss(context)
+        val draft=JSONObject().put("activated",data.optLong("lastActivation",System.currentTimeMillis())).put("reason",reason).put("community",community).put("duress",duress)
+            .put("audioTrigger",data.optString("pendingAudioToken")).put("demo",prefs.bool("demo",false)).put("contacts",JSONArray(prefs.contacts()))
+            .put("official",if(community)prefs.string("official","122") else "")
+        prefs.update {it.put("activationDraft",draft)}
+        LocationHelper.capture(context) {location ->
+            scope.launch(Dispatchers.IO) {
+                try {
+                    if(location!=null)draft.put("location",location)
+                    val key=prefs.networkKey() ?: return@launch
+                    val packet=RelayCrypto.make(key,draft)
+                    prefs.update {it.put("activationDraft",JSONObject().put("packet",packet))}
+                    val saved=RelayStore(context).put(packet,0)
+                    if(saved && location==null)LocationRetry.remember(context,packet.getString("id"),draft)
+                    if(saved || RelayStore(context).records().any {it.getJSONObject("packet").getString("id")==packet.getString("id")})prefs.update {it.remove("activationDraft")}
+                    AppStatus.message.value=if(saved)"Aktivnost je evidentirana" else "Aktivnost nije sačuvana; provjerite profil"
+                    DeviceMonitorService.request(context,DeviceMonitorService.ACTION_FLUSH)
+                } finally {creating=false}
             }
         }
     }
-
-    fun submitPin(context: Context, enteredPin: String): Boolean {
-        val prefs = DeviceSettingsPrefs(context)
-        val real = prefs.realPin
-        val duress = prefs.duressPin
-
-        if (enteredPin == real) {
-            _state.value = SosState.CANCELLED_BY_REAL_PIN
-            Log.d(TAG, "SOS_CANCELLED_BY_PIN")
-            Log.i(TAG, "REAL_PIN_ENTERED_CANCEL_SOS")
-            countdownJob?.cancel()
-            dismissFullScreenNotification(context)
-            return true
-        } else if (enteredPin == duress) {
-            _state.value = SosState.TRIGGERED_BY_DURESS_PIN
-            Log.i(TAG, "DURESS_PIN_TRIGGER_SOS")
-            countdownJob?.cancel()
-            dismissFullScreenNotification(context)
-            triggerEmergency(context)
-            return true
-        }
-        return false
-    }
-
-    private fun triggerEmergency(context: Context) {
-        lastTriggerTime = System.currentTimeMillis()
-        val effectiveContext = activeContext ?: context
-        
-        // 1. Get offline GPS Location
-        val locationResult = LocationHelper.getOfflineLocation(effectiveContext)
-        val lat = locationResult?.latitude
-        val lon = locationResult?.longitude
-        Log.d(TAG, "LOCATION_OBTAINED")
-
-        // 2. SMS send without internet
-        val prefs = DeviceSettingsPrefs(effectiveContext)
-        val targetNumber = prefs.emergencyNumber.ifEmpty { "123123123" }
-
-        Log.i(TAG, "SMS_SEND_ATTEMPT")
-        try {
-            val smsMessage = if (locationResult != null) {
-                "OSOBA SE NALAZI U OPASNOSTI NA LOKACIJI:\nLat: $lat\nLon: $lon\nLink: https://maps.google.com/?q=$lat,$lon"
-            } else {
-                "OSOBA SE NALAZI U OPASNOSTI! Lokacija trenutno nije dostupna."
-            }
-            
-            val smsManager = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                effectiveContext.getSystemService(SmsManager::class.java) ?: SmsManager.getDefault()
-            } else {
-                @Suppress("DEPRECATION")
-                SmsManager.getDefault()
-            }
-            
-            smsManager.sendTextMessage(targetNumber, null, smsMessage, null, null)
-            Log.d(TAG, "SMS_SENT")
-            Log.i(TAG, "SMS_SENT")
-        } catch (e: Exception) {
-            Log.e(TAG, "SMS sending failed: ${e.message}")
-        }
-
-        // 3. Make cellular phone call via Intent.ACTION_CALL
-        Log.d(TAG, "CALL_STARTED")
-        Log.i(TAG, "CALL_STARTED")
-        try {
-            val callIntent = Intent(Intent.ACTION_CALL).apply {
-                data = Uri.parse("tel:$targetNumber")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            effectiveContext.startActivity(callIntent)
-        } catch (se: SecurityException) {
-            Log.e(TAG, "CALL_PHONE permission is missing, falling back to ACTION_DIAL: ${se.message}")
-            try {
-                // Secure fallback to open dialer if permissions not granted yet during testing
-                val dialIntent = Intent(Intent.ACTION_DIAL).apply {
-                    data = Uri.parse("tel:$targetNumber")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                effectiveContext.startActivity(dialIntent)
-            } catch (dx: Exception) {
-                Log.e(TAG, "Fallback dials also failed: ${dx.message}")
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "ACTION_CALL failed: ${e.message}")
+    @Synchronized fun recoverDraft(context:Context) {
+        if(creating)return
+        val prefs=DeviceSettingsPrefs(context)
+        val draft=prefs.data().optJSONObject("activationDraft") ?: return
+        creating=true
+        scope.launch(Dispatchers.IO) {
+            try { runCatching {
+                val key=prefs.networkKey() ?: return@runCatching
+                RelayStore(context).put(draft.optJSONObject("packet") ?: RelayCrypto.make(key,draft),0)
+                prefs.update {it.remove("activationDraft")}
+            } } finally {creating=false}
         }
     }
-
-    fun resetToIdle(context: Context? = null) {
-        countdownJob?.cancel()
-        _state.value = SosState.IDLE
-        _secondsLeft.value = 10
-        val targetContext = context ?: activeContext
-        if (targetContext != null) {
-            dismissFullScreenNotification(targetContext)
-        }
+    fun resetToIdle(context:Context?=null) {
+        countdown?.cancel();_state.value=SosState.IDLE;_secondsLeft.value=10
+        if(context!=null){DeviceSettingsPrefs(context).update {it.remove("pendingUntil");it.remove("pendingReason");it.remove("pendingCommunity")};dismiss(context)}
+    }
+    private fun dismiss(context:Context)=context.getSystemService(NotificationManager::class.java)?.cancel(73921)
+    private fun showNotification(context:Context) {
+        val nm=context.getSystemService(NotificationManager::class.java) ?: return
+        if(android.os.Build.VERSION.SDK_INT>=26)nm.createNotificationChannel(NotificationChannel("profile_confirmation_v2","Potvrda profila",NotificationManager.IMPORTANCE_DEFAULT).apply {
+            setSound(null,null);enableVibration(false);lockscreenVisibility=android.app.Notification.VISIBILITY_PRIVATE
+        })
+        val tap=PendingIntent.getActivity(context,1201,Intent(context,MainActivity::class.java),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        runCatching {nm.notify(73921,NotificationCompat.Builder(context,"profile_confirmation_v2").setSmallIcon(R.drawable.ic_profile)
+            .setContentTitle("Potvrda profila").setContentText("Otvorite profil za nastavak.").setContentIntent(tap)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setSilent(true).setAutoCancel(true).build())}
     }
 }

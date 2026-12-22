@@ -6,51 +6,59 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
-import android.util.Log
+import org.json.JSONObject
 
 object LocationHelper {
-    private const val TAG = "DeviceMonitorService"
-
-    // Default if GPS scan fails completely
-    const val DEFAULT_LAT = 43.8563
-    const val DEFAULT_LON = 18.4131
-
-    @SuppressLint("MissingPermission")
-    fun getOfflineLocation(context: Context): LocationResult? {
-        val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-        if (locationManager == null) {
-            Log.e(TAG, "LocationManager is null")
-            return null
-        }
-
-        var location: Location? = null
-
-        // Try to check last known locations first
-        try {
-            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                location = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-            }
-            if (location == null && locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                location = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-            }
-            if (location == null) {
-                location = locationManager.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER)
-            }
-        } catch (e: SecurityException) {
-            Log.e(TAG, "Location permissions missing or error: ${e.message}")
-        } catch (e: Exception) {
-            Log.e(TAG, "Error getting last known location: ${e.message}")
-        }
-
-        if (location != null) {
-            Log.i(TAG, "Using last known location: ${location.latitude}, ${location.longitude}")
-            return LocationResult(location.latitude, location.longitude, "Last Known Location")
-        }
-
-        Log.i(TAG, "No cached location available.")
-        return null
+    private var warming=false
+    fun json(location:Location?):JSONObject?=location?.let {
+        JSONObject().put("lat",it.latitude).put("lon",it.longitude).put("time",it.time)
+            .put("accuracy",it.accuracy.toDouble()).put("provider",it.provider)
     }
-
-    data class LocationResult(val latitude: Double, val longitude: Double, val provider: String)
+    fun warm(context:Context) {
+        if(warming)return
+        warming=true
+        capture(context){warming=false}
+    }
+    @SuppressLint("MissingPermission")
+    fun capture(context:Context,done:(JSONObject?)->Unit) {
+        val handler=Handler(Looper.getMainLooper())
+        handler.post {
+            val lm=context.getSystemService(LocationManager::class.java)
+            if(lm==null){done(null);return@post}
+            fun fresh(location:Location?)=location!=null && System.currentTimeMillis()-location.time in -5000..60_000 && location.hasAccuracy()
+            val cached=runCatching {lm.getProviders(true).mapNotNull {lm.getLastKnownLocation(it)}.filter {fresh(it)}.minByOrNull {it.accuracy}}.getOrNull()
+            if(cached!=null && cached.accuracy<=50){done(json(cached));return@post}
+            var best=cached
+            var completed=false
+            lateinit var listener:LocationListener
+            lateinit var timeout:Runnable
+            fun finish() {
+                if(completed)return
+                completed=true
+                handler.removeCallbacks(timeout)
+                runCatching {lm.removeUpdates(listener)}
+                done(json(best?.takeIf {fresh(it)}))
+            }
+            listener=object:LocationListener {
+                override fun onLocationChanged(location:Location) {
+                    if(!fresh(location))return
+                    if(best==null || location.accuracy<best!!.accuracy)best=location
+                    if(location.accuracy<=30)finish()
+                }
+                override fun onProviderEnabled(provider:String) {}
+                override fun onProviderDisabled(provider:String) {}
+                @Deprecated("Legacy callback") override fun onStatusChanged(provider:String?,status:Int,extras:Bundle?) {}
+            }
+            timeout=Runnable {finish()}
+            var started=false
+            for(provider in listOf(LocationManager.GPS_PROVIDER,LocationManager.NETWORK_PROVIDER)) {
+                if(runCatching {lm.isProviderEnabled(provider)}.getOrDefault(false)) {
+                    if(runCatching {lm.requestLocationUpdates(provider,1000,0f,listener,Looper.getMainLooper())}.isSuccess)started=true
+                }
+            }
+            if(!started)finish() else handler.postDelayed(timeout,20_000)
+        }
+    }
 }

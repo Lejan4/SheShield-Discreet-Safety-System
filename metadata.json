@@ -1,6 +1,6 @@
 {
-  "name": "Device Settings",
-  "description": "Safe diagnostics and device connection utility settings manager.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "name": "Profil",
+  "project": "SHESHIELD",
+  "version": "2.4",
+  "description": "Android personal safety prototype with background Bluetooth and double-shake activation and opt-in local audio recording."
 }

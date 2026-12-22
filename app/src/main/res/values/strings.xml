@@ -1,9 +1,1 @@
-<resources>
-    <string name="app_name">Device Settings</string>
-    <string name="title_potvrda_profila">Potvrda profila</string>
-    <string name="text_unesite_pin">Unesite PIN za nastavak</string>
-    <string name="text_preostalo_format">Preostalo: %ds</string>
-    <string name="text_pogresan_pin">Pogrešan PIN</string>
-    <string name="text_pregled_uredjaja">Pregled uređaja</string>
-    <string name="text_profil_aktivan">Profil uređaja je aktivan</string>
-</resources>
+<resources><string name="app_name">Profil</string></resources>
