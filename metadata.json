@@ -2,5 +2,5 @@
   "name": "Profil",
   "project": "SHESHIELD",
   "version": "2.4",
-  "description": "Android personal safety prototype with background Bluetooth and double-shake activation and opt-in local audio recording."
+  "description": "SheShield is an Android prototype for discreet personal safety assistance."
 }
